@@ -45,6 +45,7 @@ bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 links: dict[str, dict[str, Any]] = {}
 upload_sessions: dict[int, list[dict[str, Any]]] = {}
+upload_modes: dict[int, str] = {}
 pending_delete: set[int] = set()
 
 
@@ -61,10 +62,24 @@ def panel_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
-def upload_keyboard() -> InlineKeyboardMarkup:
+def create_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📄 ارسال تکی", callback_data="admin:single")],
+        [InlineKeyboardButton(text="📚 ارسال همگانی", callback_data="admin:bulk")],
+        [InlineKeyboardButton(text="⬅️ پنل مدیریت", callback_data="admin:home")],
+    ])
+
+
+def upload_keyboard(mode: str) -> InlineKeyboardMarkup:
+    if mode == "bulk":
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ پایان دریافت فایل‌ها و ساخت لینک", callback_data="admin:finish")],
+            [InlineKeyboardButton(text="❌ انصراف", callback_data="admin:cancel_upload")],
+        ])
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="❌ خیر، ساخت لینک", callback_data="admin:finish")],
         [InlineKeyboardButton(text="بله، فایل دیگری دارم", callback_data="admin:more")],
+        [InlineKeyboardButton(text="⬅️ انصراف", callback_data="admin:cancel_upload")],
     ])
 
 
@@ -145,32 +160,29 @@ async def create_link(items: list[dict[str, Any]]) -> str:
 
 @dp.message(CommandStart())
 async def start_handler(message: Message) -> None:
-    user_id = message.from_user.id if message.from_user else None
-    if is_admin(user_id):
-        await message.answer("🛠 <b>پنل مدیریت ArshiaFilm</b>", reply_markup=panel_keyboard())
-        return
-
+    # Process deep-link payloads first so admins can test their own links.
     payload = ""
     if message.text and len(message.text.split(maxsplit=1)) == 2:
         payload = message.text.split(maxsplit=1)[1].strip()
-    if not payload or len(payload) > 64:
-        return
 
-    entry = links.get(payload)
-    if entry is None or not entry["active"]:
-        return
+    if payload and len(payload) <= 64:
+        entry = links.get(payload)
+        if entry is not None and entry["active"]:
+            sent_ids: list[int] = []
+            try:
+                for item in entry["items"]:
+                    sent = await send_saved_item(message.chat.id, item)
+                    sent_ids.append(sent.message_id)
+                warning = await message.answer(WARNING_TEXT)
+                sent_ids.append(warning.message_id)
+                asyncio.create_task(expire_delivery(message.chat.id, sent_ids))
+            except TelegramAPIError:
+                log.exception("Failed to deliver link %s to chat %s", payload, message.chat.id)
+            return
 
-    items = entry["items"]
-    sent_ids: list[int] = []
-    try:
-        for item in items:
-            sent = await send_saved_item(message.chat.id, item)
-            sent_ids.append(sent.message_id)
-        warning = await message.answer(WARNING_TEXT)
-        sent_ids.append(warning.message_id)
-        asyncio.create_task(expire_delivery(message.chat.id, sent_ids))
-    except TelegramAPIError:
-        log.exception("Failed to deliver link %s to chat %s", payload, message.chat.id)
+    user_id = message.from_user.id if message.from_user else None
+    if is_admin(user_id):
+        await message.answer("🛠 <b>پنل مدیریت ArshiaFilm</b>", reply_markup=panel_keyboard())
 
 
 @dp.callback_query(F.data.startswith("admin:"))
@@ -184,13 +196,26 @@ async def admin_callback(callback: CallbackQuery) -> None:
     if data == "admin:home":
         await msg.edit_text("🛠 <b>پنل مدیریت ArshiaFilm</b>", reply_markup=panel_keyboard())
     elif data == "admin:create":
-        admin_id = callback.from_user.id
-        upload_sessions[admin_id] = []
-        pending_delete.discard(admin_id)
         await msg.edit_text(
-            "📥 فایل‌ها را یکی‌یکی یا به‌صورت Forward ارسال کن. بعد از ارسال همه فایل‌ها، «پایان و ساخت لینک» را بزن.",
-            reply_markup=upload_keyboard(),
+            "➕ <b>ساخت لینک</b>\nروش ارسال محتوا را انتخاب کن:",
+            reply_markup=create_keyboard(),
         )
+    elif data in {"admin:single", "admin:bulk"}:
+        admin_id = callback.from_user.id
+        mode = "single" if data == "admin:single" else "bulk"
+        upload_sessions[admin_id] = []
+        upload_modes[admin_id] = mode
+        pending_delete.discard(admin_id)
+        if mode == "single":
+            prompt = "📄 <b>ارسال تکی</b>\nیک فایل یا ویدئو بفرست. بعد از هر فایل می‌توانی ادامه بدهی یا لینک را بسازی."
+        else:
+            prompt = "📚 <b>ارسال همگانی</b>\nحالا فایل‌ها یا ویدئوها را از هر چتی Forward کن. همه فایل‌ها در یک لینک قرار می‌گیرند. وقتی تمام شد، دکمه پایان را بزن."
+        await msg.edit_text(prompt, reply_markup=upload_keyboard(mode))
+    elif data == "admin:cancel_upload":
+        admin_id = callback.from_user.id
+        upload_sessions.pop(admin_id, None)
+        upload_modes.pop(admin_id, None)
+        await msg.edit_text("عملیات ساخت لینک لغو شد.", reply_markup=panel_keyboard())
     elif data == "admin:finish":
         admin_id = callback.from_user.id
         items = upload_sessions.get(admin_id, [])
@@ -199,6 +224,7 @@ async def admin_callback(callback: CallbackQuery) -> None:
             return
         code = await create_link(items)
         upload_sessions.pop(admin_id, None)
+        upload_modes.pop(admin_id, None)
         me = await bot.get_me()
         link = f"https://t.me/{me.username}?start={code}"
         await msg.edit_text(
@@ -206,7 +232,8 @@ async def admin_callback(callback: CallbackQuery) -> None:
             reply_markup=panel_keyboard(),
         )
     elif data == "admin:more":
-        await msg.edit_text("عالی! فایل بعدی را ارسال کن. بعد از آخرین فایل، گزینه «خیر، ساخت لینک» را بزن.", reply_markup=upload_keyboard())
+        mode = upload_modes.get(callback.from_user.id, "single")
+        await msg.edit_text("عالی! فایل بعدی را ارسال کن. بعد از آخرین فایل، گزینه «خیر، ساخت لینک» را بزن.", reply_markup=upload_keyboard(mode))
     elif data == "admin:list":
         if not links:
             await msg.edit_text("هنوز لینکی ساخته نشده است.", reply_markup=panel_keyboard())
@@ -232,6 +259,7 @@ async def admin_callback(callback: CallbackQuery) -> None:
         admin_id = callback.from_user.id
         pending_delete.add(admin_id)
         upload_sessions.pop(admin_id, None)
+        upload_modes.pop(admin_id, None)
         await msg.edit_text(
             "کد لینک یا لینک کامل را ارسال کن تا غیرفعال شود.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -272,11 +300,23 @@ async def admin_message_handler(message: Message) -> None:
     if admin_id not in upload_sessions:
         return
     item = extract_media(message)
+    mode = upload_modes.get(admin_id, "single")
     if item is None:
-        await message.answer("لطفاً یک فایل پشتیبانی‌شده بفرست.", reply_markup=upload_keyboard())
+        await message.answer("لطفاً فایل یا ویدئوی قابل پشتیبانی بفرست.", reply_markup=upload_keyboard(mode))
         return
     upload_sessions[admin_id].append(item)
-    await message.answer(f"✅ فایل دریافت شد. تعداد فایل‌ها: <b>{len(upload_sessions[admin_id])}</b>\n\nآیا فایل دیگری هم داری؟", reply_markup=upload_keyboard())
+    count = len(upload_sessions[admin_id])
+    if mode == "bulk":
+        await message.answer(
+            f"✅ دریافت شد. تعداد فایل‌های این مجموعه: <b>{count}</b>\n"
+            "می‌توانی فوروارد فایل‌های بعدی را ادامه بدهی؛ بعد از اتمام، دکمه پایان را بزن.",
+            reply_markup=upload_keyboard(mode),
+        )
+    else:
+        await message.answer(
+            f"✅ فایل دریافت شد. تعداد فایل‌ها: <b>{count}</b>\n\nآیا فایل دیگری هم داری؟",
+            reply_markup=upload_keyboard(mode),
+        )
 
 
 async def main() -> None:

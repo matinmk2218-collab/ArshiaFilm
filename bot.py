@@ -7,7 +7,6 @@ import secrets
 import string
 from typing import Any
 
-import asyncpg
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ContentType
 from aiogram.exceptions import TelegramAPIError
@@ -19,7 +18,6 @@ load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DELETE_AFTER_SECONDS = 30
 WARNING_TEXT = (
     "تمام فایل‌ها رو ذخیره کن! این فایل‌ها فقط تا ۳۰ ثانیه دیگه "
@@ -40,15 +38,13 @@ except ValueError:
 
 if not ADMIN_IDS:
     raise RuntimeError("ADMIN_ID must contain at least one numeric Telegram user ID")
-if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL is not set")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 log = logging.getLogger("arshiafilm")
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
-db: asyncpg.Pool | None = None
+links: dict[str, dict[str, Any]] = {}
 upload_sessions: dict[int, list[dict[str, Any]]] = {}
 pending_delete: set[int] = set()
 
@@ -73,32 +69,14 @@ def upload_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
-def links_keyboard(rows: list[asyncpg.Record]) -> InlineKeyboardMarkup:
+def links_keyboard() -> InlineKeyboardMarkup:
     buttons = []
-    for row in rows:
-        code = row["code"]
-        count = len(json.loads(row["items"]))
-        status = "🟢" if row["active"] else "⚫"
+    for code, entry in sorted(links.items(), key=lambda item: item[1]["created_at"], reverse=True)[:50]:
+        count = len(entry["items"])
+        status = "🟢" if entry["active"] else "⚫"
         buttons.append([InlineKeyboardButton(text=f"{status} {code} · {count} فایل", callback_data=f"admin:view:{code}")])
     buttons.append([InlineKeyboardButton(text="⬅️ پنل مدیریت", callback_data="admin:home")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
-
-
-async def get_db() -> asyncpg.Pool:
-    assert db is not None
-    return db
-
-
-async def init_db() -> None:
-    pool = await get_db()
-    await pool.execute("""
-        CREATE TABLE IF NOT EXISTS file_links (
-            code TEXT PRIMARY KEY,
-            items TEXT NOT NULL,
-            active BOOLEAN NOT NULL DEFAULT TRUE,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-    """)
 
 
 def extract_media(message: Message) -> dict[str, Any] | None:
@@ -159,14 +137,11 @@ def make_code(length: int = 10) -> str:
 
 
 async def create_link(items: list[dict[str, Any]]) -> str:
-    pool = await get_db()
     while True:
         code = make_code()
-        try:
-            await pool.execute("INSERT INTO file_links(code, items) VALUES($1, $2)", code, json.dumps(items, ensure_ascii=False))
+        if code not in links:
+            links[code] = {"items": list(items), "active": True, "created_at": asyncio.get_running_loop().time()}
             return code
-        except asyncpg.UniqueViolationError:
-            continue
 
 
 @dp.message(CommandStart())
@@ -182,12 +157,11 @@ async def start_handler(message: Message) -> None:
     if not payload or len(payload) > 64:
         return
 
-    pool = await get_db()
-    row = await pool.fetchrow("SELECT items FROM file_links WHERE code=$1 AND active=TRUE", payload)
-    if row is None:
+    entry = links.get(payload)
+    if entry is None or not entry["active"]:
         return
 
-    items = json.loads(row["items"])
+    items = entry["items"]
     sent_ids: list[int] = []
     try:
         for item in items:
@@ -235,21 +209,18 @@ async def admin_callback(callback: CallbackQuery) -> None:
     elif data == "admin:more":
         await msg.edit_text("عالی! فایل بعدی را ارسال کن. بعد از آخرین فایل، گزینه «خیر، ساخت لینک» را بزن.", reply_markup=upload_keyboard())
     elif data == "admin:list":
-        pool = await get_db()
-        rows = await pool.fetch("SELECT code, items, active FROM file_links ORDER BY created_at DESC LIMIT 50")
-        if not rows:
+        if not links:
             await msg.edit_text("هنوز لینکی ساخته نشده است.", reply_markup=panel_keyboard())
         else:
-            await msg.edit_text("🔗 <b>لینک‌ها</b>\nبرای مشاهده فایل‌های هر لینک، آن را انتخاب کن:", reply_markup=links_keyboard(rows))
+            await msg.edit_text("🔗 <b>لینک‌ها</b>\nبرای مشاهده فایل‌های هر لینک، آن را انتخاب کن:", reply_markup=links_keyboard())
     elif data.startswith("admin:view:"):
         code = data.split(":", 2)[2]
-        pool = await get_db()
-        row = await pool.fetchrow("SELECT items, active FROM file_links WHERE code=$1", code)
-        if row is None:
+        entry = links.get(code)
+        if entry is None:
             await callback.answer("این لینک پیدا نشد.", show_alert=True)
             return
-        items = json.loads(row["items"])
-        status = "فعال 🟢" if row["active"] else "غیرفعال ⚫"
+        items = entry["items"]
+        status = "فعال 🟢" if entry["active"] else "غیرفعال ⚫"
         await msg.answer(f"📦 لینک <code>{html.escape(code)}</code> · {len(items)} فایل · {status}")
         for item in items:
             try:
@@ -269,15 +240,14 @@ async def admin_callback(callback: CallbackQuery) -> None:
             ]),
         )
     elif data == "admin:settings":
-        pool = await get_db()
-        count = await pool.fetchval("SELECT COUNT(*) FROM file_links")
-        active = await pool.fetchval("SELECT COUNT(*) FROM file_links WHERE active=TRUE")
+        count = len(links)
+        active = sum(1 for entry in links.values() if entry["active"])
         await msg.edit_text(
             "⚙️ <b>تنظیمات ربات</b>\n"
             f"شناسه ادمین‌ها: <code>{html.escape(', '.join(map(str, sorted(ADMIN_IDS))))}</code>\n"
             f"زمان حذف پیام‌ها: <b>{DELETE_AFTER_SECONDS} ثانیه</b>\n"
             f"تعداد کل لینک‌ها: <b>{count}</b>\n"
-            f"لینک‌های فعال: <b>{active}</b>\nپایگاه داده: PostgreSQL",
+            f"لینک‌های فعال: <b>{active}</b>\nذخیره‌سازی: موقت تا زمان روشن‌بودن ربات",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="⬅️ پنل مدیریت", callback_data="admin:home")]
             ]),
@@ -291,10 +261,10 @@ async def admin_message_handler(message: Message) -> None:
     if admin_id in pending_delete:
         raw = (message.text or message.caption or "").strip()
         code = raw.rsplit("=", 1)[-1].strip() if "t.me/" in raw else raw
-        pool = await get_db()
-        result = await pool.execute("UPDATE file_links SET active=FALSE WHERE code=$1 AND active=TRUE", code)
+        entry = links.get(code)
         pending_delete.discard(admin_id)
-        if result.endswith(" 1"):
+        if entry is not None and entry["active"]:
+            entry["active"] = False
             await message.answer("✅ لینک غیرفعال شد و دیگر فایلی ارسال نمی‌کند.", reply_markup=panel_keyboard())
         else:
             await message.answer("لینک فعال با این کد پیدا نشد.", reply_markup=panel_keyboard())
@@ -311,15 +281,11 @@ async def admin_message_handler(message: Message) -> None:
 
 
 async def main() -> None:
-    global db
-    db = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
-    await init_db()
     me = await bot.get_me()
     log.info("ArshiaFilm started as @%s", me.username)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
-        await db.close()
         await bot.session.close()
 
 

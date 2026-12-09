@@ -28,12 +28,21 @@ WARNING_TEXT = (
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is not set")
-if not ADMIN_ID_RAW.isdigit():
-    raise RuntimeError("ADMIN_ID must be a numeric Telegram user ID")
+ADMIN_IDS = set()
+try:
+    ADMIN_IDS = {
+        int(value.strip())
+        for value in ADMIN_ID_RAW.split(",")
+        if value.strip()
+    }
+except ValueError:
+    raise RuntimeError("ADMIN_ID must contain comma-separated numeric Telegram user IDs")
+
+if not ADMIN_IDS:
+    raise RuntimeError("ADMIN_ID must contain at least one numeric Telegram user ID")
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is not set")
 
-ADMIN_ID = int(ADMIN_ID_RAW)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 log = logging.getLogger("arshiafilm")
 
@@ -45,7 +54,7 @@ pending_delete: set[int] = set()
 
 
 def is_admin(user_id: int | None) -> bool:
-    return user_id == ADMIN_ID
+    return user_id in ADMIN_IDS
 
 
 def panel_keyboard() -> InlineKeyboardMarkup:
@@ -202,19 +211,21 @@ async def admin_callback(callback: CallbackQuery) -> None:
     if data == "admin:home":
         await msg.edit_text("🛠 <b>پنل مدیریت ArshiaFilm</b>", reply_markup=panel_keyboard())
     elif data == "admin:create":
-        upload_sessions[ADMIN_ID] = []
-        pending_delete.discard(ADMIN_ID)
+        admin_id = callback.from_user.id
+        upload_sessions[admin_id] = []
+        pending_delete.discard(admin_id)
         await msg.edit_text(
             "📥 فایل‌ها را یکی‌یکی یا به‌صورت Forward ارسال کن. بعد از ارسال همه فایل‌ها، «پایان و ساخت لینک» را بزن.",
             reply_markup=upload_keyboard(),
         )
     elif data == "admin:finish":
-        items = upload_sessions.get(ADMIN_ID, [])
+        admin_id = callback.from_user.id
+        items = upload_sessions.get(admin_id, [])
         if not items:
             await callback.answer("هنوز فایلی دریافت نشده است.", show_alert=True)
             return
         code = await create_link(items)
-        upload_sessions.pop(ADMIN_ID, None)
+        upload_sessions.pop(admin_id, None)
         me = await bot.get_me()
         link = f"https://t.me/{me.username}?start={code}"
         await msg.edit_text(
@@ -242,14 +253,15 @@ async def admin_callback(callback: CallbackQuery) -> None:
         await msg.answer(f"📦 لینک <code>{html.escape(code)}</code> · {len(items)} فایل · {status}")
         for item in items:
             try:
-                await send_saved_item(ADMIN_ID, item)
+                await send_saved_item(callback.from_user.id, item)
             except TelegramAPIError:
                 log.exception("Could not show saved item for %s", code)
         await callback.answer()
         return
     elif data == "admin:delete":
-        pending_delete.add(ADMIN_ID)
-        upload_sessions.pop(ADMIN_ID, None)
+        admin_id = callback.from_user.id
+        pending_delete.add(admin_id)
+        upload_sessions.pop(admin_id, None)
         await msg.edit_text(
             "کد لینک یا لینک کامل را ارسال کن تا غیرفعال شود.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -262,7 +274,7 @@ async def admin_callback(callback: CallbackQuery) -> None:
         active = await pool.fetchval("SELECT COUNT(*) FROM file_links WHERE active=TRUE")
         await msg.edit_text(
             "⚙️ <b>تنظیمات ربات</b>\n"
-            f"شناسه ادمین: <code>{ADMIN_ID}</code>\n"
+            f"شناسه ادمین‌ها: <code>{html.escape(', '.join(map(str, sorted(ADMIN_IDS))))}</code>\n"
             f"زمان حذف پیام‌ها: <b>{DELETE_AFTER_SECONDS} ثانیه</b>\n"
             f"تعداد کل لینک‌ها: <b>{count}</b>\n"
             f"لینک‌های فعال: <b>{active}</b>\nپایگاه داده: PostgreSQL",
@@ -273,28 +285,29 @@ async def admin_callback(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@dp.message(F.from_user.id == ADMIN_ID)
+@dp.message(lambda message: message.from_user is not None and message.from_user.id in ADMIN_IDS)
 async def admin_message_handler(message: Message) -> None:
-    if ADMIN_ID in pending_delete:
+    admin_id = message.from_user.id
+    if admin_id in pending_delete:
         raw = (message.text or message.caption or "").strip()
         code = raw.rsplit("=", 1)[-1].strip() if "t.me/" in raw else raw
         pool = await get_db()
         result = await pool.execute("UPDATE file_links SET active=FALSE WHERE code=$1 AND active=TRUE", code)
-        pending_delete.discard(ADMIN_ID)
+        pending_delete.discard(admin_id)
         if result.endswith(" 1"):
             await message.answer("✅ لینک غیرفعال شد و دیگر فایلی ارسال نمی‌کند.", reply_markup=panel_keyboard())
         else:
             await message.answer("لینک فعال با این کد پیدا نشد.", reply_markup=panel_keyboard())
         return
 
-    if ADMIN_ID not in upload_sessions:
+    if admin_id not in upload_sessions:
         return
     item = extract_media(message)
     if item is None:
         await message.answer("لطفاً یک فایل پشتیبانی‌شده بفرست.", reply_markup=upload_keyboard())
         return
-    upload_sessions[ADMIN_ID].append(item)
-    await message.answer(f"✅ فایل دریافت شد. تعداد فایل‌ها: <b>{len(upload_sessions[ADMIN_ID])}</b>\n\nآیا فایل دیگری هم داری؟", reply_markup=upload_keyboard())
+    upload_sessions[admin_id].append(item)
+    await message.answer(f"✅ فایل دریافت شد. تعداد فایل‌ها: <b>{len(upload_sessions[admin_id])}</b>\n\nآیا فایل دیگری هم داری؟", reply_markup=upload_keyboard())
 
 
 async def main() -> None:

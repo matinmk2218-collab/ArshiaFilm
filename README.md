@@ -47,7 +47,7 @@
 شناسه عددی حساب‌های تلگرام ادمین‌ها را پیدا کنید و در ADMIN_ID قرار دهید. برای چند ادمین، شناسه‌ها را با کاما جدا کنید؛ مثلاً `ADMIN_ID=123456789,987654321`. هر شناسه باید عدد User ID باشد، نه نام کاربری یا شماره تلفن. هر ادمین پنل و نشست بارگذاری/حذف مستقل خودش را خواهد داشت.
 
 ### ۵. اجرا
-پس از Deploy، در بخش Deployments → Build Logs باید پیام استفاده از Dockerfile و پایان موفق ساخت ایمیج را ببینید؛ سپس در Deploy Logs اجرای ربات را بررسی کنید. ربات با Long Polling کار می‌کند و نیازی به دامنه یا Webhook ندارد. سرویس باید همیشه در حال اجرا بماند.
+پروژه با Railpack و نسخه Python مشخص‌شده در `runtime.txt` ساخته می‌شود. دستور اجرای Worker از `Procfile` خوانده می‌شود (`python bot.py`). ربات با Long Polling کار می‌کند و نیازی به دامنه یا Webhook ندارد. تعداد Replicas را روی ۱ قرار دهید تا چند نمونه هم‌زمان Polling نکنند. پس از Deploy، در Deploy Logs باید پیام `ArshiaFilm started as @...` و سپس `Polling`/اجرای ربات را بررسی کنید.
 
 ## آموزش استفاده
 
@@ -71,14 +71,13 @@
 ## فایل‌های پروژه
 - bot.py: منطق ربات، پنل، مدیریت لینک و ارسال فایل
 - requirements.txt: وابستگی‌های Python
-- Dockerfile: ساخت ایمیج ثابت Python برای Railway
-- railway.toml: انتخاب Dockerfile و تنظیم دستور اجرا
+- runtime.txt: تعیین نسخه Python برای Railway و Railpack
 - Procfile: دستور اجرای Worker
 - .env.example: نمونه متغیرهای محیطی
 - .gitignore: جلوگیری از ثبت فایل‌های محلی و اسرار
 
 ## اجرای محلی (اختیاری)
-به Python 3.11 یا جدیدتر و PostgreSQL نیاز دارید.
+به Python 3.11.11 و PostgreSQL نیاز دارید.
 
 ```bash
 python -m venv .venv

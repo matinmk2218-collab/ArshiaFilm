@@ -59,8 +59,8 @@ def panel_keyboard() -> InlineKeyboardMarkup:
 
 def upload_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ پایان و ساخت لینک", callback_data="admin:finish")],
-        [InlineKeyboardButton(text="✖️ لغو", callback_data="admin:cancel")],
+        [InlineKeyboardButton(text="❌ خیر، ساخت لینک", callback_data="admin:finish")],
+        [InlineKeyboardButton(text="بله، فایل دیگری دارم", callback_data="admin:more")],
     ])
 
 
@@ -221,9 +221,8 @@ async def admin_callback(callback: CallbackQuery) -> None:
             f"✅ لینک با موفقیت ساخته شد.\n\n📦 تعداد فایل‌ها: <b>{len(items)}</b>\n🔗 <code>{html.escape(link)}</code>",
             reply_markup=panel_keyboard(),
         )
-    elif data == "admin:cancel":
-        upload_sessions.pop(ADMIN_ID, None)
-        await msg.edit_text("عملیات ساخت لینک لغو شد.", reply_markup=panel_keyboard())
+    elif data == "admin:more":
+        await msg.edit_text("عالی! فایل بعدی را ارسال کن. بعد از آخرین فایل، گزینه «خیر، ساخت لینک» را بزن.", reply_markup=upload_keyboard())
     elif data == "admin:list":
         pool = await get_db()
         rows = await pool.fetch("SELECT code, items, active FROM file_links ORDER BY created_at DESC LIMIT 50")
@@ -292,10 +291,10 @@ async def admin_message_handler(message: Message) -> None:
         return
     item = extract_media(message)
     if item is None:
-        await message.answer("لطفاً یک فایل پشتیبانی‌شده بفرست یا برای ساخت لینک دکمه پایان را بزن.", reply_markup=upload_keyboard())
+        await message.answer("لطفاً یک فایل پشتیبانی‌شده بفرست.", reply_markup=upload_keyboard())
         return
     upload_sessions[ADMIN_ID].append(item)
-    await message.answer(f"✅ فایل دریافت شد. تعداد فایل‌ها: <b>{len(upload_sessions[ADMIN_ID])}</b>", reply_markup=upload_keyboard())
+    await message.answer(f"✅ فایل دریافت شد. تعداد فایل‌ها: <b>{len(upload_sessions[ADMIN_ID])}</b>\n\nآیا فایل دیگری هم داری؟", reply_markup=upload_keyboard())
 
 
 async def main() -> None:

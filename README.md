@@ -22,10 +22,9 @@
 
 ### ۱. اتصال مخزن
 1. وارد https://railway.app شوید و یک Project بسازید.
-2. گزینه New → GitHub Repo را انتخاب کنید.
-1. در همان Project گزینه New → GitHub Repo را انتخاب کنید.
-2. مخزن matinmk2218-collab/ArshiaFilm را انتخاب کنید.
-3. Railway با تنظیمات موجود، برنامه را Deploy می‌کند.
+2. در همان Project گزینه New → GitHub Repo را انتخاب کنید.
+3. مخزن matinmk2218-collab/ArshiaFilm را انتخاب کنید.
+4. Railway با تنظیمات موجود، برنامه را Deploy می‌کند.
 
 ### ۲. تنظیم متغیرها
 در سرویس ربات، بخش Variables، فقط این دو متغیر را بسازید:
